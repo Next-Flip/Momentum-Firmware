@@ -16,6 +16,7 @@ const SubGhzProtocol* const subghz_protocol_registry_items[] = {
     &subghz_protocol_somfy_telis,
     &subghz_protocol_somfy_keytis,
     &subghz_protocol_princeton,
+    &subghz_protocol_calsonic_kansei_corp,
     &subghz_protocol_raw,
     &subghz_protocol_linear,
     &subghz_protocol_secplus_v2,

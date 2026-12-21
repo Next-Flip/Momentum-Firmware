@@ -2,6 +2,7 @@
 #include "../registry.h"
 #include "../subghz_protocol_registry.h"
 #include "princeton.h"
+#include "calsonic_kansei_corp.h"
 #include "keeloq.h"
 #include "nice_flo.h"
 #include "came.h"
