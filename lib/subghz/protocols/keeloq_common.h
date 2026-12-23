@@ -67,6 +67,26 @@ uint64_t subghz_protocol_keeloq_common_normal_learning(uint32_t data, const uint
 uint64_t
     subghz_protocol_keeloq_common_secure_learning(uint32_t data, uint32_t seed, const uint64_t key);
 
+/**
+ * Secure Learning with a 48 bit seed (HCS360/HCS361)
+ * @param data - serial number, 28 bit
+ * @param seed - seed, 48 bit
+ * @param key - manufacture (64bit)
+ * @return manufacture for this serial number (64bit)
+ */
+uint64_t subghz_protocol_keeloq_common_secure_learning_48(
+    uint32_t data,
+    uint64_t seed,
+    const uint64_t key);
+
+/**
+ * Secure Learning with a 60 bit seed (HCS362/HCS410/HCS412)
+ * @param seed - seed, 60 bit
+ * @param key - manufacture (64bit)
+ * @return manufacture for this transmitter (64bit)
+ */
+uint64_t subghz_protocol_keeloq_common_secure_learning_60(uint64_t seed, const uint64_t key);
+
 /** 
  * Magic_xor_type1 Learning
  * @param data - serial number (28bit)

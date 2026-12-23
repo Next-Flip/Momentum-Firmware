@@ -12,6 +12,10 @@
 #include "nfc_protocol_support_base.h"
 #include "nfc_protocol_support_gui_common.h"
 
+#include "nfc/helpers/nfc_emulation_sync.h"
+
+#include <momentum/momentum.h>
+
 #include <flipper_application/plugins/plugin_manager.h>
 
 #define TAG "NfcProtocolSupport"
@@ -817,6 +821,9 @@ static void nfc_protocol_support_scene_emulate_on_enter(NfcApp* instance) {
     // instance->listener is allocated in the respective on_enter() handler
     nfc_protocol_support_get(protocol, instance)->scene_emulate.on_enter(instance);
 
+    // Start tracking reader-made changes so that the emulated image stays up to date
+    nfc_emulation_sync_start(instance);
+
     scene_manager_set_scene_state(
         instance->scene_manager, NfcSceneEmulate, NfcSceneEmulateStateWidget);
 
@@ -867,6 +874,10 @@ static bool
 }
 
 static void nfc_protocol_support_scene_emulate_stop_listener(NfcApp* instance) {
+    // Flush the changes made by the reader while the emulation was running.
+    // When live emulation is disabled this is a no-op.
+    nfc_emulation_sync_stop(instance);
+
     nfc_listener_stop(instance->listener);
 
     const NfcProtocol protocol = nfc_device_get_protocol(instance->nfc_device);
@@ -876,7 +887,11 @@ static void nfc_protocol_support_scene_emulate_stop_listener(NfcApp* instance) {
 
         if(!nfc_device_is_equal_data(instance->nfc_device, protocol, data)) {
             nfc_device_set_data(instance->nfc_device, protocol, data);
-            nfc_save_shadow_file(instance);
+            // Legacy behaviour: park the changes in a .shd shadow file. In live mode the
+            // original .nfc file has already been rewritten by nfc_emulation_sync_stop().
+            if(!momentum_settings.nfc_live_emulation) {
+                nfc_save_shadow_file(instance);
+            }
         }
     }
 

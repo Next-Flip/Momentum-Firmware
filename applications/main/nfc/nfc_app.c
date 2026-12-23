@@ -42,6 +42,12 @@ static void nfc_app_rpc_command_callback(const RpcAppSystemEvent* event, void* c
 NfcApp* nfc_app_alloc(void) {
     NfcApp* instance = malloc(sizeof(NfcApp));
 
+    instance->emu_sync_timer = NULL;
+    instance->emu_sync_active = false;
+    instance->emu_sync_dirty = false;
+    instance->emu_sync_writes = 0;
+    nfc_emu_flush_state_reset(&instance->emu_sync_flush, 0, 0);
+
     instance->view_dispatcher = view_dispatcher_alloc();
     instance->scene_manager = scene_manager_alloc(&nfc_scene_handlers, instance);
     view_dispatcher_set_event_callback_context(instance->view_dispatcher, instance);
@@ -141,6 +147,12 @@ NfcApp* nfc_app_alloc(void) {
 
 void nfc_app_free(NfcApp* instance) {
     furi_assert(instance);
+
+    if(instance->emu_sync_timer) {
+        furi_timer_stop(instance->emu_sync_timer);
+        furi_timer_free(instance->emu_sync_timer);
+        instance->emu_sync_timer = NULL;
+    }
 
     if(instance->rpc_ctx) {
         rpc_system_app_send_exited(instance->rpc_ctx);

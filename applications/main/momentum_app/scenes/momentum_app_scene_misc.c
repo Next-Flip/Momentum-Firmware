@@ -6,7 +6,16 @@ enum VarItemListIndex {
     VarItemListIndexSpoof,
     VarItemListIndexVgm,
     VarItemListIndexShowMomentumIntro,
+    VarItemListIndexNfcLiveEmulation,
 };
+
+static void momentum_app_scene_misc_nfc_live_emulation_changed(VariableItem* item) {
+    MomentumApp* app = variable_item_get_context(item);
+    bool value = variable_item_get_current_value_index(item);
+    variable_item_set_current_value_text(item, value ? "ON" : "OFF");
+    momentum_settings.nfc_live_emulation = value;
+    app->save_settings = true;
+}
 
 void momentum_app_scene_misc_var_item_list_callback(void* context, uint32_t index) {
     MomentumApp* app = context;
@@ -31,6 +40,16 @@ void momentum_app_scene_misc_on_enter(void* context) {
     variable_item_set_current_value_text(item, ">");
 
     variable_item_list_add(var_item_list, "Show Momentum Intro", 0, NULL, app);
+
+    item = variable_item_list_add(
+        var_item_list,
+        "NFC Live Emulation",
+        2,
+        momentum_app_scene_misc_nfc_live_emulation_changed,
+        app);
+    variable_item_set_current_value_index(item, momentum_settings.nfc_live_emulation);
+    variable_item_set_current_value_text(
+        item, momentum_settings.nfc_live_emulation ? "ON" : "OFF");
 
     variable_item_list_set_enter_callback(
         var_item_list, momentum_app_scene_misc_var_item_list_callback, app);

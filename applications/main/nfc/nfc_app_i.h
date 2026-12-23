@@ -33,6 +33,7 @@
 #include "helpers/nfc_emv_parser.h"
 #include "helpers/mf_classic_key_cache.h"
 #include "helpers/protocol_support/nfc_protocol_support.h"
+#include "helpers/nfc_emulation_sync_core.h"
 #include "helpers/nfc_supported_cards.h"
 #include "helpers/felica_auth.h"
 #include "helpers/slix_unlock.h"
@@ -192,6 +193,13 @@ struct NfcApp {
     FuriTimer* timer;
 
     bool fav_timeout;
+
+    // Live (dynamic) emulation: keeps the .nfc file in sync with reader-made changes
+    FuriTimer* emu_sync_timer;
+    bool emu_sync_active;
+    bool emu_sync_dirty;
+    uint32_t emu_sync_writes;
+    NfcEmuFlushState emu_sync_flush;
 };
 
 typedef enum {
