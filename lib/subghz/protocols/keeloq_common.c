@@ -74,6 +74,47 @@ inline uint64_t subghz_protocol_keeloq_common_secure_learning(
     return ((uint64_t)k1 << 32) | k2;
 }
 
+/** Secure Learning, 48 bit seed (HCS360/HCS361)
+ * HCS512 DS40151E 7.2:
+ *   SourceH = Seed Upper 16 bits + Serial Number Upper 16 bits << 16 (upper 4 bit zero)
+ *   SourceL = Seed Lower 32 bits
+ * @param data - serial number, 28 bit (upper word comes from the seed transmission)
+ * @param seed - seed number, 48 bit
+ * @param key - manufacture (64bit)
+ * @return manufacture for this serial number (64bit)
+ */
+uint64_t subghz_protocol_keeloq_common_secure_learning_48(
+    uint32_t data,
+    uint64_t seed,
+    const uint64_t key) {
+    uint32_t source_h = (((data >> 16) & 0x0FFFu) << 16) | (uint32_t)((seed >> 32) & 0xFFFFu);
+    uint32_t source_l = (uint32_t)(seed & 0xFFFFFFFFu);
+
+    uint32_t k1 = subghz_protocol_keeloq_common_decrypt(source_h, key);
+    uint32_t k2 = subghz_protocol_keeloq_common_decrypt(source_l, key);
+
+    return ((uint64_t)k1 << 32) | k2;
+}
+
+/** Secure Learning, 60 bit seed (HCS362/HCS410/HCS412)
+ * HCS512 DS40151E 7.2:
+ *   SourceH = Seed Upper 28 bits (upper 4 bit zero)
+ *   SourceL = Seed Lower 32 bits
+ * @param seed - seed number, 60 bit
+ * @param key - manufacture (64bit)
+ * @return manufacture for this transmitter (64bit)
+ */
+uint64_t
+    subghz_protocol_keeloq_common_secure_learning_60(uint64_t seed, const uint64_t key) {
+    uint32_t source_h = (uint32_t)((seed >> 32) & 0x0FFFFFFFu);
+    uint32_t source_l = (uint32_t)(seed & 0xFFFFFFFFu);
+
+    uint32_t k1 = subghz_protocol_keeloq_common_decrypt(source_h, key);
+    uint32_t k2 = subghz_protocol_keeloq_common_decrypt(source_l, key);
+
+    return ((uint64_t)k1 << 32) | k2;
+}
+
 /** Magic_xor_type1 Learning
  * @param data - serial number (28bit)
  * @param xor - magic xor (64bit)

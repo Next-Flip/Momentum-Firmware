@@ -1,5 +1,7 @@
 #include "keeloq.h"
 #include "keeloq_common.h"
+#include "keeloq_frame.h"
+#include "keeloq_family.h"
 
 #include "../subghz_keystore.h"
 #include <m-array.h>
@@ -35,6 +37,10 @@ struct SubGhzProtocolDecoderKeeloq {
     SubGhzKeystore* keystore;
     const char* manufacture_name;
 
+    // full frame receiver: 66/67/69 bit, TE calibrated on the header
+    KeeloqRx* rx;
+    KeeloqFrame frame;
+
     FuriString* manufacture_from_file;
 };
 
@@ -46,6 +52,10 @@ struct SubGhzProtocolEncoderKeeloq {
 
     SubGhzKeystore* keystore;
     const char* manufacture_name;
+
+    // status bits behind the 64 bit key (VLOW/RPT, CRC or CRC+QUEUE)
+    uint32_t tail;
+    uint8_t tail_bits;
 
     FuriString* manufacture_from_file;
 };
@@ -121,11 +131,17 @@ void* subghz_protocol_encoder_keeloq_alloc(SubGhzEnvironment* environment) {
     instance->keystore = subghz_environment_get_keystore(environment);
 
     instance->encoder.repeat = 3;
-    instance->encoder.size_upload = 1100;
+    // one code word is at most 24 + 128 + 2 * 5 = 162 elements (69 bit word),
+    // counter mode 7 sends 7 code words -> 1134
+    instance->encoder.size_upload = 1280;
     instance->encoder.upload = malloc(instance->encoder.size_upload * sizeof(LevelDuration));
     instance->encoder.is_running = false;
 
     instance->manufacture_from_file = furi_string_alloc();
+
+    // default transmission layout: 64 bit key + VLOW/RPT, no extra status bits
+    instance->tail = 0;
+    instance->tail_bits = 2;
 
     return instance;
 }
@@ -618,15 +634,29 @@ static size_t subghz_protocol_encoder_keeloq_encode_to_timings(
                 level_duration_make(false, (uint32_t)subghz_protocol_keeloq_const.te_short);
         }
     }
-    // +send 2 status bit
-    instance->encoder.upload[index++] =
-        level_duration_make(true, (uint32_t)subghz_protocol_keeloq_const.te_short);
-    instance->encoder.upload[index++] =
-        level_duration_make(false, (uint32_t)subghz_protocol_keeloq_const.te_long);
-    // send end
-    instance->encoder.upload[index++] =
-        level_duration_make(true, (uint32_t)subghz_protocol_keeloq_const.te_short);
-    instance->encoder.upload[index++] = level_duration_make(false, gap_duration);
+    // send the status bits that follow the 64 bit key: VLOW, RPT, CRC, QUEUE
+    for(uint8_t i = 0; i < instance->tail_bits; i++) {
+        if(bit_read((uint64_t)instance->tail, i)) {
+            //send bit 1
+            instance->encoder.upload[index++] =
+                level_duration_make(true, (uint32_t)subghz_protocol_keeloq_const.te_short);
+            instance->encoder.upload[index++] =
+                level_duration_make(false, (uint32_t)subghz_protocol_keeloq_const.te_long);
+        } else {
+            //send bit 0
+            instance->encoder.upload[index++] =
+                level_duration_make(true, (uint32_t)subghz_protocol_keeloq_const.te_long);
+            instance->encoder.upload[index++] =
+                level_duration_make(false, (uint32_t)subghz_protocol_keeloq_const.te_short);
+        }
+    }
+    // guard time: on a real remote the low of the last bit simply continues into the
+    // gap, so extend that element instead of adding a second low level
+    if(index > 0) {
+        uint32_t last_duration = level_duration_get_duration(instance->encoder.upload[index - 1]);
+        instance->encoder.upload[index - 1] =
+            level_duration_make(false, last_duration + gap_duration);
+    }
 
     return index;
 }
@@ -711,6 +741,20 @@ SubGhzProtocolStatus
         }
         instance->generic.seed = seed_data[0] << 24 | seed_data[1] << 16 | seed_data[2] << 8 |
                                  seed_data[3];
+
+        // Optional: status bits behind the 64 bit key and the real code word length.
+        // Files written before this option existed keep the old 66 bit layout.
+        uint32_t tmp_status = 0;
+        instance->tail = 0;
+        instance->tail_bits = 2;
+        if(flipper_format_read_uint32(flipper_format, "Tail", &tmp_status, 1)) {
+            instance->tail = tmp_status;
+        }
+        if(flipper_format_read_uint32(flipper_format, "FullBit", &tmp_status, 1)) {
+            if((tmp_status >= KEELOQ_FRAME_BITS_MIN) && (tmp_status <= KEELOQ_FRAME_BITS_MAX)) {
+                instance->tail_bits = (uint8_t)(tmp_status - KEELOQ_FRAME_DATA_BITS);
+            }
+        }
 
         if(!flipper_format_rewind(flipper_format)) {
             FURI_LOG_E(TAG, "Rewind error");
@@ -819,6 +863,9 @@ void* subghz_protocol_decoder_keeloq_alloc(SubGhzEnvironment* environment) {
     instance->generic.protocol_name = instance->base.protocol->name;
     instance->keystore = subghz_environment_get_keystore(environment);
     instance->manufacture_from_file = furi_string_alloc();
+    instance->rx = keeloq_rx_alloc();
+    memset(&instance->frame, 0, sizeof(KeeloqFrame));
+    instance->header_count = 0;
 
     subghz_custom_btn_set_prog_mode(PROG_MODE_OFF);
 
@@ -829,6 +876,7 @@ void subghz_protocol_decoder_keeloq_free(void* context) {
     furi_assert(context);
     SubGhzProtocolDecoderKeeloq* instance = context;
     furi_string_free(instance->manufacture_from_file);
+    keeloq_rx_free(instance->rx);
 
     free(instance);
 }
@@ -837,6 +885,8 @@ void subghz_protocol_decoder_keeloq_reset(void* context) {
     furi_assert(context);
     SubGhzProtocolDecoderKeeloq* instance = context;
     instance->decoder.parser_step = KeeloqDecoderStepReset;
+    keeloq_rx_reset(instance->rx);
+    memset(&instance->frame, 0, sizeof(KeeloqFrame));
     // TODO
     instance->keystore->mfname = "";
     instance->keystore->kl_type = 0;
@@ -848,93 +898,25 @@ void subghz_protocol_decoder_keeloq_feed(void* context, bool level, uint32_t dur
     furi_assert(context);
     SubGhzProtocolDecoderKeeloq* instance = context;
 
-    switch(instance->decoder.parser_step) {
-    case KeeloqDecoderStepReset:
-        if((level) && DURATION_DIFF(duration, subghz_protocol_keeloq_const.te_short) <
-                          subghz_protocol_keeloq_const.te_delta) {
-            instance->decoder.parser_step = KeeloqDecoderStepCheckPreambula;
-            instance->header_count++;
+    // Full frame receiver: header calibrated TE, per bit validation, 66/67/69 bit
+    if(!keeloq_rx_feed(instance->rx, level, duration)) {
+        return;
+    }
+
+    const KeeloqFrame* frame = keeloq_rx_frame(instance->rx);
+    if((frame == NULL) || (!frame->valid)) {
+        return;
+    }
+
+    instance->frame = *frame;
+    instance->decoder.parser_step = KeeloqDecoderStepReset;
+
+    if(instance->generic.data != frame->data) {
+        instance->generic.data = frame->data;
+        instance->generic.data_count_bit = KEELOQ_FRAME_DATA_BITS;
+        if(instance->base.callback) {
+            instance->base.callback(&instance->base, instance->base.context);
         }
-        break;
-    case KeeloqDecoderStepCheckPreambula:
-        if((!level) && (DURATION_DIFF(duration, subghz_protocol_keeloq_const.te_short) <
-                        subghz_protocol_keeloq_const.te_delta)) {
-            instance->decoder.parser_step = KeeloqDecoderStepReset;
-            break;
-        }
-        if((instance->header_count > 2) &&
-           (DURATION_DIFF(duration, subghz_protocol_keeloq_const.te_short * 10) <
-            subghz_protocol_keeloq_const.te_delta * 10)) {
-            // Found header
-            instance->decoder.parser_step = KeeloqDecoderStepSaveDuration;
-            instance->decoder.decode_data = 0;
-            instance->decoder.decode_count_bit = 0;
-        } else {
-            instance->decoder.parser_step = KeeloqDecoderStepReset;
-            instance->header_count = 0;
-        }
-        break;
-    case KeeloqDecoderStepSaveDuration:
-        if(level) {
-            instance->decoder.te_last = duration;
-            instance->decoder.parser_step = KeeloqDecoderStepCheckDuration;
-        }
-        break;
-    case KeeloqDecoderStepCheckDuration:
-        if(!level) {
-            if(duration >= ((uint32_t)subghz_protocol_keeloq_const.te_short * 2 +
-                            subghz_protocol_keeloq_const.te_delta)) {
-                // Found end TX
-                instance->decoder.parser_step = KeeloqDecoderStepReset;
-                if((instance->decoder.decode_count_bit >=
-                    subghz_protocol_keeloq_const.min_count_bit_for_found) &&
-                   (instance->decoder.decode_count_bit <=
-                    subghz_protocol_keeloq_const.min_count_bit_for_found + 2)) {
-                    if(instance->generic.data != instance->decoder.decode_data) {
-                        instance->generic.data = instance->decoder.decode_data;
-                        instance->generic.data_count_bit =
-                            subghz_protocol_keeloq_const.min_count_bit_for_found;
-                        if(instance->base.callback)
-                            instance->base.callback(&instance->base, instance->base.context);
-                    }
-                    instance->decoder.decode_data = 0;
-                    instance->decoder.decode_count_bit = 0;
-                    instance->header_count = 0;
-                }
-                break;
-            } else if(
-                (DURATION_DIFF(instance->decoder.te_last, subghz_protocol_keeloq_const.te_short) <
-                 subghz_protocol_keeloq_const.te_delta) &&
-                (DURATION_DIFF(duration, subghz_protocol_keeloq_const.te_long) <
-                 subghz_protocol_keeloq_const.te_delta * 2)) {
-                if(instance->decoder.decode_count_bit <
-                   subghz_protocol_keeloq_const.min_count_bit_for_found) {
-                    subghz_protocol_blocks_add_bit(&instance->decoder, 1);
-                } else {
-                    instance->decoder.decode_count_bit++;
-                }
-                instance->decoder.parser_step = KeeloqDecoderStepSaveDuration;
-            } else if(
-                (DURATION_DIFF(instance->decoder.te_last, subghz_protocol_keeloq_const.te_long) <
-                 subghz_protocol_keeloq_const.te_delta * 2) &&
-                (DURATION_DIFF(duration, subghz_protocol_keeloq_const.te_short) <
-                 subghz_protocol_keeloq_const.te_delta)) {
-                if(instance->decoder.decode_count_bit <
-                   subghz_protocol_keeloq_const.min_count_bit_for_found) {
-                    subghz_protocol_blocks_add_bit(&instance->decoder, 0);
-                } else {
-                    instance->decoder.decode_count_bit++;
-                }
-                instance->decoder.parser_step = KeeloqDecoderStepSaveDuration;
-            } else {
-                instance->decoder.parser_step = KeeloqDecoderStepReset;
-                instance->header_count = 0;
-            }
-        } else {
-            instance->decoder.parser_step = KeeloqDecoderStepReset;
-            instance->header_count = 0;
-        }
-        break;
     }
 }
 
@@ -1424,6 +1406,18 @@ SubGhzProtocolStatus subghz_protocol_decoder_keeloq_serialize(
         FURI_LOG_E(TAG, "DECODER Serialize: Unable to add manufacture name");
         res = SubGhzProtocolStatusError;
     }
+
+    // Keep the status bits and the real code word length so a re-transmission is
+    // bit exact (67/69 bit remotes). Both fields are optional; old files load fine.
+    if((res == SubGhzProtocolStatusOk) && instance->frame.valid &&
+       (instance->frame.total_bits > KEELOQ_FRAME_DATA_BITS)) {
+        uint32_t full_bit = instance->frame.total_bits;
+        if(!flipper_format_write_uint32(flipper_format, "Tail", &instance->frame.tail, 1) ||
+           !flipper_format_write_uint32(flipper_format, "FullBit", &full_bit, 1)) {
+            FURI_LOG_E(TAG, "DECODER Serialize: Unable to add tail bits");
+            res = SubGhzProtocolStatusError;
+        }
+    }
     return res;
 }
 
@@ -1797,5 +1791,35 @@ void subghz_protocol_decoder_keeloq_get_string(void* context, FuriString* output
             hopdecrypt,
             instance->generic.btn,
             instance->manufacture_name);
+    }
+
+    // Extra line only when it carries information: non default TE, 67/69 bit word,
+    // low voltage flag or a CRC field.
+    if(instance->frame.valid) {
+        KeeloqFamilyInfo info;
+        if(keeloq_family_analyze(
+               &instance->frame, hopdecrypt, instance->generic.serial, &info)) {
+            bool needed = (instance->frame.te_us != 400u) ||
+                          (instance->frame.total_bits != 66u) || info.vlow || info.crc_present;
+            if(needed) {
+                furi_string_cat_printf(output, "\r\n");
+                if(instance->frame.te_us != 400u) {
+                    furi_string_cat_printf(output, "TE:%lu ", (uint32_t)instance->frame.te_us);
+                }
+                if(instance->frame.total_bits != 66u) {
+                    furi_string_cat_printf(output, "%ub ", (unsigned)instance->frame.total_bits);
+                }
+                if(info.vlow) {
+                    furi_string_cat_printf(output, "VLOW ");
+                }
+                if(info.crc_present) {
+                    if(info.crc_ok) {
+                        furi_string_cat_printf(output, "CRC ");
+                    } else {
+                        furi_string_cat_printf(output, "CRC! ");
+                    }
+                }
+            }
+        }
     }
 }
