@@ -104,6 +104,8 @@ typedef struct {
     FuriHalVersionColor spoof_color;
     ScreenFrameColor rpc_color_fg;
     ScreenFrameColor rpc_color_bg;
+    /** Propagate reader-made changes back into the emulated .nfc file (NFC app). */
+    bool nfc_live_emulation;
 } MomentumSettings;
 
 void momentum_settings_save(void);
